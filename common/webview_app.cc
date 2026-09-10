@@ -187,12 +187,7 @@ void WebviewApp::OnBeforeCommandLineProcessing(const CefString &process_type, Ce
     // X11 — unless the embedder has already chosen a platform, in which case
     // respect it. Applied for every process type, not just the browser, since
     // the render/GPU children initialise Ozone too.
-    //
-    // Only when there is an X server to reach. A Wayland session without
-    // XWayland has no DISPLAY, and X11 Ozone would fail to start there, so CEF
-    // is left to pick Wayland as it did before.
-    const char *display = getenv("DISPLAY");
-    if (!command_line->HasSwitch("ozone-platform") && display && *display) {
+    if (!command_line->HasSwitch("ozone-platform")) {
         command_line->AppendSwitchWithValue("ozone-platform", "x11");
     }
 #endif
