@@ -309,6 +309,14 @@ void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
 
   plugin->m_textureRegister = fl_plugin_registrar_get_texture_registrar(registrar);
 
+  // Give CEF an app-specific cache root before it is initialised (which happens
+  // on the Dart-side "init" call). Without it CEF warns and shares a default
+  // path with every other CEF app, so their process singletons collide.
+  const char *app_name = g_get_prgname();
+  g_autofree gchar *cache_root = g_build_filename(
+      g_get_user_cache_dir(), app_name ? app_name : "webview_cef", "cef", nullptr);
+  webview_cef::setRootCachePath(cache_root);
+
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   g_autoptr(FlMethodChannel) channel =
       fl_method_channel_new(fl_plugin_registrar_get_messenger(registrar),
@@ -334,18 +342,17 @@ void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
     FlValue *args = encode_wavlue_to_flvalue(arguments);
 
     // CEF is initialised with multi_threaded_message_loop, so every handler
-    // callback (onLoadEnd, onConsoleMessage, ...) arrives on the CEF UI
-    // thread. Flutter requires platform channels be used from the platform
-    // thread only; calling straight through here is what produces "sent a
-    // message from native to Flutter on a non-platform thread" and risks data
-    // loss or a crash. Hop via the GLib main loop, which the Flutter Linux
-    // embedder runs on the platform thread.
+    // callback (onLoadEnd, onConsoleMessage, onLoadError, ...) arrives on the
+    // CEF UI thread. Flutter requires platform channels be used from the
+    // platform thread only; calling straight through here is what produces
+    // "sent a message from native to Flutter on a non-platform thread" and
+    // risks data loss or a crash. Hop via the GLib main loop, which the Flutter
+    // Linux embedder runs on the platform thread.
     //
     // At G_PRIORITY_DEFAULT rather than g_idle_add's G_PRIORITY_DEFAULT_IDLE,
     // which sits below GDK_PRIORITY_REDRAW: an off-screen browser painting
     // continuously keeps the redraw source ready on every iteration and would
-    // starve these callbacks, including the JS channel replies a page is
-    // awaiting.
+    // starve these callbacks, including the bridge replies a page is awaiting.
     PendingInvoke *pending = new PendingInvoke{chan, std::move(method), args};
     g_idle_add_full(G_PRIORITY_DEFAULT, invoke_on_platform_thread, pending, nullptr);
   });

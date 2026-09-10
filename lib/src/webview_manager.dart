@@ -163,6 +163,23 @@ class WebviewManager extends ValueNotifier<bool> {
             call.arguments['y'] as int,
             call.arguments['height'] as int);
         return;
+      case 'onLoadError':
+        int browserId = call.arguments["browserId"] as int;
+        _webViews[browserId]?.listener?.onLoadError?.call(
+              call.arguments["errorCode"] as int,
+              call.arguments["errorText"] as String,
+              call.arguments["failedUrl"] as String,
+              call.arguments["isMainFrame"] as bool,
+            );
+        return;
+      case 'onRenderProcessTerminated':
+        int browserId = call.arguments["browserId"] as int;
+        _webViews[browserId]?.listener?.onRenderProcessTerminated?.call(
+              call.arguments["status"] as int,
+              call.arguments["errorCode"] as int,
+              call.arguments["errorString"] as String,
+            );
+        return;
       case 'onLoadStart':
         int browserId = call.arguments["browserId"] as int;
         String urlId = call.arguments["urlId"] as String;
