@@ -273,17 +273,17 @@ void WebviewApp::OnWebKitInitialized()
                         // answer each other's callbacks and leave one never called.
                         if (null != r) {
                             a = '_jsChannelCallback' + id;
-                            window[a] = function (n, e) { 
-                                return function () { 
+                            window[a] = function (n, e) {
+                                return function () {
                                     try {
-                                        e && e.call && e.call(null, arguments[1]) 
+                                        e && e.call && e.call(null, arguments[1])
                                     } finally {
                                         delete window[n]
-                                    } 
-                                } 
+                                    }
+                                }
                             }(a, r);
                         }
-                        external.StartRequest(id, n, a, JSON.stringify(e || {}), '') 
+                        external.StartRequest(id, n, a, JSON.stringify(e || {}), '')
                     } catch (l) {
                         // Nothing will ever call it back now.
                         if (a) { delete window[a]; }
