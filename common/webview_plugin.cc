@@ -228,34 +228,40 @@ namespace webview_cef {
 			};
 
 
-            m_handler->onLoadStart = [=, this](int nBrowserId, std::string urlId)
+            m_handler->onLoadStart = [=, this](int nBrowserId, std::string urlId, bool isMainFrame)
             {
                 if (m_invokeFunc)
                 {
                     WValue* bId = webview_value_new_int(nBrowserId);
                     WValue* uId = webview_value_new_string(const_cast<char*>(urlId.c_str()));
+                    WValue* mainFrame = webview_value_new_bool(isMainFrame);
                     WValue* retMap = webview_value_new_map();
                     webview_value_set_string(retMap, "browserId", bId);
                     webview_value_set_string(retMap, "urlId", uId);
+                    webview_value_set_string(retMap, "isMainFrame", mainFrame);
                     m_invokeFunc("onLoadStart", retMap);
                     webview_value_unref(bId);
                     webview_value_unref(uId);
+                    webview_value_unref(mainFrame);
                     webview_value_unref(retMap);
                 }
             };
 
-            m_handler->onLoadEnd = [=, this](int nBrowserId, std::string urlId)
+            m_handler->onLoadEnd = [=, this](int nBrowserId, std::string urlId, bool isMainFrame)
             {
                 if (m_invokeFunc)
                 {
                     WValue* bId = webview_value_new_int(nBrowserId);
                     WValue* uId = webview_value_new_string(const_cast<char*>(urlId.c_str()));
+                    WValue* mainFrame = webview_value_new_bool(isMainFrame);
                     WValue* retMap = webview_value_new_map();
                     webview_value_set_string(retMap, "browserId", bId);
                     webview_value_set_string(retMap, "urlId", uId);
+                    webview_value_set_string(retMap, "isMainFrame", mainFrame);
                     m_invokeFunc("onLoadEnd", retMap);
                     webview_value_unref(bId);
                     webview_value_unref(uId);
+                    webview_value_unref(mainFrame);
                     webview_value_unref(retMap);
                 }
             };

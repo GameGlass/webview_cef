@@ -67,8 +67,8 @@ public:
     std::function<void(int browserId, int32_t x, int32_t y, int32_t height)> onImeCompositionRangeChangedMessage;
     //webpage message
     std::function<void(std::string, std::string, std::string, int browserId, std::string, std::string, bool)> onJavaScriptChannelMessage;
-    std::function<void(int browserId, std::string url)> onLoadStart;
-    std::function<void(int browserId, std::string url)> onLoadEnd;
+    std::function<void(int browserId, std::string url, bool isMainFrame)> onLoadStart;
+    std::function<void(int browserId, std::string url, bool isMainFrame)> onLoadEnd;
     // A load failed. |errorCode| is a cef_errorcode_t; |isMainFrame| separates a
     // failure that blanks the page from a dead sub-resource, which the host will
     // usually want to ignore.

@@ -295,7 +295,7 @@ void WebviewHandler::OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFra
         }
     }
     if(onLoadStart){
-        onLoadStart(browser->GetIdentifier(), frame->GetURL());
+        onLoadStart(browser->GetIdentifier(), frame->GetURL(), frame->IsMain());
     }
     return;
 }
@@ -303,7 +303,7 @@ void WebviewHandler::OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFra
 void WebviewHandler::OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                                int httpStatusCode) {
     if(onLoadEnd){
-        onLoadEnd(browser->GetIdentifier(), frame->GetURL());
+        onLoadEnd(browser->GetIdentifier(), frame->GetURL(), frame->IsMain());
     }
     return;
 }

@@ -11,8 +11,13 @@ typedef UrlChangeCb = void Function(String url);
   5:fatal logging
   99:disable logging to file for all messages, and to stderr for messages with severity less than fatal
  */
-typedef LoadStartCb = void Function(WebViewController controller, String url);
-typedef LoadStopCb = void Function(WebViewController controller, String url);
+/// A frame started or finished loading. CEF raises these for every frame, so
+/// [isMainFrame] is what separates the document the view is showing from an
+/// iframe inside it; callers tracking "the page" should ignore the rest.
+typedef LoadStartCb = void Function(
+    WebViewController controller, String url, bool isMainFrame);
+typedef LoadStopCb = void Function(
+    WebViewController controller, String url, bool isMainFrame);
 
 typedef OnConsoleMessage = void Function(
     int level, String message, String source, int line);

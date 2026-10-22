@@ -190,22 +190,24 @@ class WebviewManager extends ValueNotifier<bool> {
       case 'onLoadStart':
         int browserId = call.arguments["browserId"] as int;
         String urlId = call.arguments["urlId"] as String;
+        bool isMainFrame = call.arguments["isMainFrame"] as bool;
 
         await _injectUserScriptIfNeeds(browserId, _injectUserScripts[browserId]?.retrieveLoadStartInjectScripts() ?? []);
 
         WebViewController controller =
         _webViews[browserId] as WebViewController;
-        _webViews[browserId]?.listener?.onLoadStart?.call(controller, urlId);
+        _webViews[browserId]?.listener?.onLoadStart?.call(controller, urlId, isMainFrame);
         return;
       case 'onLoadEnd':
         int browserId = call.arguments["browserId"] as int;
         String urlId = call.arguments["urlId"] as String;
+        bool isMainFrame = call.arguments["isMainFrame"] as bool;
 
         await _injectUserScriptIfNeeds(browserId, _injectUserScripts[browserId]?.retrieveLoadEndInjectScripts() ?? []);
 
         WebViewController controller =
         _webViews[browserId] as WebViewController;
-        _webViews[browserId]?.listener?.onLoadEnd?.call(controller, urlId);
+        _webViews[browserId]?.listener?.onLoadEnd?.call(controller, urlId, isMainFrame);
         return;
       default:
     }

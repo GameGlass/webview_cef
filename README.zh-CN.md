@@ -176,7 +176,7 @@ class _MyWebViewState extends State<MyWebView> {
     await WebviewManager().initialize(); // 整个 App 调用一次
     _controller.setWebviewListener(WebviewEventsListener(
       onUrlChanged: (url) => debugPrint('url => $url'),
-      onLoadEnd: (controller, url) => debugPrint('loaded => $url'),
+      onLoadEnd: (controller, url, isMainFrame) => debugPrint('loaded => $url'),
     ));
     await _controller.initialize('https://flutter.dev');
   }
@@ -232,8 +232,8 @@ controller.openDevTools();
 controller.setWebviewListener(WebviewEventsListener(
   onTitleChanged: (title) {},
   onUrlChanged: (url) {},
-  onLoadStart: (controller, url) {},
-  onLoadEnd: (controller, url) {},
+  onLoadStart: (controller, url, isMainFrame) {},
+  onLoadEnd: (controller, url, isMainFrame) {},
   onConsoleMessage: (level, message, source, line) {},
 ));
 ```

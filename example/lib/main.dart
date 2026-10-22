@@ -91,10 +91,10 @@ class _MyAppState extends State<MyApp> {
             .evaluateJavascript("abc('test')")
             .then((value) => debugPrint(value));
       },
-      onLoadStart: (controller, url) {
+      onLoadStart: (controller, url, isMainFrame) {
         debugPrint("onLoadStart => $url");
       },
-      onLoadEnd: (controller, url) {
+      onLoadEnd: (controller, url, isMainFrame) {
         debugPrint("onLoadEnd => $url");
       },
     ));
