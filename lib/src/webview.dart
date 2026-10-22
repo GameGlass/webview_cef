@@ -32,8 +32,9 @@ const int eventFlagIsKeyPad = 1 << 9;
 const int eventFlagIsLeft = 1 << 10;
 const int eventFlagIsRight = 1 << 11;
 
-/// Order matches the native side: 0=down, 1=up, 2=move, 3=cancel.
-enum _TouchType { down, up, move, cancel }
+// The channel window.flutter_inappwebview.callHandler sends through, see
+// OnWebKitInitialized in common/webview_app.cc
+const String _inAppWebViewBridgeChannel = 'GgBridge';
 
 class WebViewController extends ValueNotifier<bool> {
   WebViewController(this._pluginChannel, this._index, {Widget? loading})
@@ -74,7 +75,19 @@ class WebViewController extends ValueNotifier<bool> {
           final String frameId,
           final String frameUrl,
           final bool isMainFrame) {
-        if (_javascriptChannels.containsKey(channelName)) {
+        if (channelName == _inAppWebViewBridgeChannel && !isMainFrame) {
+          // The bridge is in every V8 context, iframes included. Its handlers
+          // are written for the app's own page, so a third-party frame on it
+          // does not get to call them.
+          sendJavaScriptChannelCallBack(
+              true,
+              jsonEncode({
+                'ok': false,
+                'error': 'callHandler is only available in the main frame',
+              }),
+              callbackId,
+              frameId);
+        } else if (_javascriptChannels.containsKey(channelName)) {
           _javascriptChannels[channelName]!.onMessageReceived(JavascriptMessage(
               message, callbackId, frameId,
               frameUrl: frameUrl, isMainFrame: isMainFrame));
