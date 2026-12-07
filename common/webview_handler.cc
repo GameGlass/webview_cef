@@ -10,6 +10,8 @@
 #include <chrono>
 #include <unordered_map>
 #include <cstdint>
+#include <algorithm>
+#include <cctype>
 
 #include "include/base/cef_callback.h"
 #include "include/cef_app.h"
@@ -254,11 +256,20 @@ bool WebviewHandler::OnRequestMediaAccessPermission(CefRefPtr<CefBrowser> browse
     return true;
 }
 
+// Names are spliced into the injected source, so only plain identifiers are accepted
+static bool IsValidJavaScriptChannelName(const std::string& name)
+{
+    auto isStart = [](unsigned char c) { return std::isalpha(c) || c == '_' || c == '$'; };
+    return !name.empty() && isStart(name[0]) &&
+           std::all_of(name.begin() + 1, name.end(), [&](unsigned char c) { return isStart(c) || std::isdigit(c); });
+}
+
 static std::string GetJavaScriptChannelsCode(const std::set<std::string>& channels)
 {
     std::string extensionCode = "try{";
     for(auto& channel : channels)
     {
+        extensionCode += "window.";
         extensionCode += channel;
         extensionCode += " = (e,r) => {external.JavaScriptChannel('";
         extensionCode += channel;
@@ -771,7 +782,13 @@ void WebviewHandler::setJavaScriptChannels(int browserId, const std::vector<std:
     if(bit == browser_map_.end()){
         return;
     }
-    bit->second.js_channels.insert(channels.begin(), channels.end());
+    for(auto& channel : channels){
+        if(IsValidJavaScriptChannelName(channel)){
+            bit->second.js_channels.insert(channel);
+        } else {
+            std::cerr << "webview_cef: ignoring invalid JavaScript channel name '" << channel << "'" << std::endl;
+        }
+    }
     executeJavaScript(browserId, GetJavaScriptChannelsCode(bit->second.js_channels));
 }
 
