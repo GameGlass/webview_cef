@@ -428,7 +428,7 @@ void WebviewHandler::cursorClick(int browserId, int x, int y, bool up)
     }
 }
 
-void WebviewHandler::sendTouchEvent(int browserId, int type, int id, int x, int y)
+void WebviewHandler::sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY)
 {
     auto it = browser_map_.find(browserId);
     if (it == browser_map_.end()) {
@@ -454,10 +454,11 @@ void WebviewHandler::sendTouchEvent(int browserId, int type, int id, int x, int 
     // CEF tracks concurrent contacts by id, so passing Flutter's pointer id
     // through unchanged is what makes multi-touch work.
     ev.id = id;
-    ev.x = static_cast<float>(x);
-    ev.y = static_cast<float>(y);
-    ev.radius_x = 0;
-    ev.radius_y = 0;
+    ev.x = x;
+    ev.y = y;
+    // 0 (what embedders without contact size report) means "unknown" to Chromium.
+    ev.radius_x = radiusX;
+    ev.radius_y = radiusY;
     ev.rotation_angle = 0;
     // Flutter's Linux embedder doesn't report pressure for touch, and 0 would
     // read as "no contact", so report full pressure.
