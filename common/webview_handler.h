@@ -39,6 +39,10 @@ struct browser_info{
     // Names given to setJavaScriptChannels. Their globals live in the document,
     // so they are injected again whenever the main frame starts a new one.
     std::set<std::string> js_channels;
+    // Touch ids CEF has seen a PRESSED for, so a move/release/cancel whose
+    // press was dropped (e.g. it arrived before the browser existed) is never
+    // sent for a contact Chromium doesn't know about.
+    std::unordered_set<int> touch_ids;
 };
 
 class WebviewHandler : public CefClient,
