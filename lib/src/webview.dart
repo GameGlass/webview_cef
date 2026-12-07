@@ -104,30 +104,27 @@ class WebViewController extends ValueNotifier<bool> {
 
   /// Replies to a JS channel call with an error the plugin generated itself.
   ///
-  /// The `{"ok": false, "error": ...}` shape is reserved for these errors.
-  /// There is no success counterpart, because registered handlers reply with
-  /// whatever string they like.
+  /// The `{"ok": false, "error": ...}` shape is the failure half of the
+  /// GgBridge contract that flutter_inappwebview.callHandler expects (see
+  /// common/webview_app.cc). Its handlers reply `{"ok": true, "value": ...}`
+  /// on success. Handlers for other channels can reply in any format.
   ///
-  /// The error has to travel in the payload: the `error` flag is not forwarded
-  /// to the page (ExecuteJSCallbackFunc passes only the callback id and the
-  /// result). The flag is still set to true so that the call says what it means.
+  /// For JavascriptChannel and callHandler calls the `error` flag is dropped
+  /// (ExecuteJSCallbackFunc passes only the callback id and the result), so the
+  /// failure has to travel in the payload. Callers that use external.jsCmd do
+  /// receive the flag, with the JSON as a string, so it must stay true.
   ///
-  /// This calls the plugin directly rather than going through
-  /// [sendJavaScriptChannelCallBack], whose `assert(value)` can fire here:
-  /// messages are routed once onBrowserCreated has run, which is before
+  /// Skips [sendJavaScriptChannelCallBack]'s `assert(value)`, which can fire
+  /// here: messages are routed once onBrowserCreated has run, which is before
   /// initialize() sets value, and value stays false if initialize() fails
   /// after that point.
   void _replyWithError(String error, String callbackId, String frameId) {
     if (_isDisposed || !_browserCreated) {
       return;
     }
-    _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack', [
-      true,
-      jsonEncode({'ok': false, 'error': error}),
-      callbackId,
-      _browserId,
-      frameId,
-    ]);
+    _sendCallBack(true, jsonEncode({'ok': false, 'error': error}), callbackId,
+            frameId)
+        .catchError((Object e) => debugPrint('Error reply failed: $e'));
   }
 
   get onToolTip => _onToolTip;
@@ -333,9 +330,13 @@ class WebViewController extends ValueNotifier<bool> {
       return;
     }
     assert(value);
-    return _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack',
-        [error, result, callbackId, _browserId, frameId]);
+    return _sendCallBack(error, result, callbackId, frameId);
   }
+
+  Future<void> _sendCallBack(
+          bool error, String result, String callbackId, String frameId) =>
+      _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack',
+          [error, result, callbackId, _browserId, frameId]);
 
   Future<void> executeJavaScript(String code) async {
     if (_isDisposed) {
