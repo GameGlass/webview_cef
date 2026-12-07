@@ -165,12 +165,19 @@ class WebviewManager extends ValueNotifier<bool> {
         return;
       case 'onLoadError':
         int browserId = call.arguments["browserId"] as int;
-        _webViews[browserId]?.listener?.onLoadError?.call(
-              call.arguments["errorCode"] as int,
-              call.arguments["errorText"] as String,
-              call.arguments["failedUrl"] as String,
-              call.arguments["isMainFrame"] as bool,
-            );
+        final onLoadError = _webViews[browserId]?.listener?.onLoadError;
+        final errorText = call.arguments["errorText"] as String;
+        final failedUrl = call.arguments["failedUrl"] as String;
+        final isMainFrame = call.arguments["isMainFrame"] as bool;
+        if (onLoadError == null) {
+          // No error page is shown any more, so say why the view is blank
+          if (isMainFrame) {
+            debugPrint('webview_cef: failed to load $failedUrl: $errorText');
+          }
+          return;
+        }
+        onLoadError(
+            call.arguments["errorCode"] as int, errorText, failedUrl, isMainFrame);
         return;
       case 'onRenderProcessTerminated':
         int browserId = call.arguments["browserId"] as int;

@@ -264,18 +264,22 @@ static bool IsValidJavaScriptChannelName(const std::string& name)
 }
 
 // Each channel gets its own try, so one failing assignment can't drop the rest. A target
-// already holding something other than a function (say window.location) is left alone,
-// since assigning it could navigate, and re-injection would then repeat that on every load.
+// that is an accessor or read-only (say window.location) is left alone, since assigning it
+// could navigate, and re-injection would then repeat that on every load. Plain values are
+// replaced, which includes the element a matching id puts on window.
 static std::string GetJavaScriptChannelsCode(const std::set<std::string>& channels)
 {
     std::string extensionCode;
     for(auto& channel : channels)
     {
-        const std::string target = "window." + channel;
-        extensionCode += "try{if(['undefined','function'].includes(typeof " + target + ")){" +
-                         target + " = (e,r) => {external.JavaScriptChannel('" + channel + "',e,r)};" +
-                         "}else{console.log('JavaScript channel " + channel + " is already in use');}" +
-                         "}catch(e){console.log(e);}";
+        const auto dot = channel.rfind('.');
+        const std::string holder = dot == std::string::npos ? "window" : "window." + channel.substr(0, dot);
+        const std::string key = dot == std::string::npos ? channel : channel.substr(dot + 1);
+        extensionCode += "try{((o,k)=>{"
+                         "let d;for(let p=o;p&&!(d=Object.getOwnPropertyDescriptor(p,k));p=Object.getPrototypeOf(p));"
+                         "if(d&&(d.get||d.set||!d.writable)){console.log('JavaScript channel " + channel + " is already in use');return;}"
+                         "o[k] = (e,r) => {external.JavaScriptChannel('" + channel + "',e,r)};"
+                         "})(" + holder + ",'" + key + "')}catch(e){console.log(e);}";
     }
     return extensionCode;
 }

@@ -2,14 +2,14 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
-#include <signal.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
-#include <cerrno>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <string>
 #include <unordered_map>
 #include <webview_plugin.h>
 #include "webview_cef_keyevent.h"
@@ -304,33 +304,67 @@ static void method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
   webview_cef_plugin_handle_method_call(plugin, method_call);
 }
 
-// Removes the per-PID cache roots under |parent| whose process has exited, so
-// they do not pile up across runs. This process's own one goes as well: CEF has
-// not started yet, so anything in it is left over from an earlier process that
-// had the same PID, such as a stale singleton lock.
-static void remove_stale_cache_roots(const char *parent)
+static const char kCacheRootLock[] = "webview_cef.lock";
+
+// Opens |path| and takes an exclusive flock on it. Returns the descriptor, or
+// -1 if that fails or, unless |wait| is set, another process holds the lock.
+static int lock_file(const std::filesystem::path &path, bool wait)
 {
+  int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (fd != -1 && flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == -1)
+  {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+// Creates this run's cache root under |parent| and returns it, empty on
+// failure. The roots of runs that have ended are removed, so they do not pile
+// up. A run owns its root through an flock held until the process exits: unlike
+// a PID, that also tells instances apart across PID namespaces (Flatpak, Snap,
+// containers) that share one cache directory.
+static std::string create_cache_root(const char *parent)
+{
+  if (g_mkdir_with_parents(parent, 0700) == -1)
+  {
+    return "";
+  }
+  // Serialises instances starting together, so none removes a root that
+  // another has created but not locked yet
+  int parent_lock = lock_file(std::filesystem::path(parent) / kCacheRootLock, true);
+  if (parent_lock == -1)
+  {
+    return "";
+  }
   std::error_code error;
   std::filesystem::directory_iterator it(parent, error);
   for (; !error && it != std::filesystem::directory_iterator();
        it.increment(error))
   {
-    const std::string name = it->path().filename().string();
-    char *end = nullptr;
-    errno = 0;
-    long pid = strtol(name.c_str(), &end, 10);
-    if (name.empty() || *end != '\0' || errno != 0 || pid <= 0)
+    std::error_code entry_error;
+    if (it->is_symlink(entry_error) || !it->is_directory(entry_error))
     {
       continue;
     }
-    // EPERM means the process exists but belongs to someone else
-    if (pid != getpid() && !(kill((pid_t)pid, 0) == -1 && errno == ESRCH))
+    int lock = lock_file(it->path() / kCacheRootLock, false);
+    if (lock == -1)
     {
       continue;
     }
-    std::error_code remove_error;
-    std::filesystem::remove_all(it->path(), remove_error);
+    std::filesystem::remove_all(it->path(), entry_error);
+    close(lock);
   }
+  std::string root;
+  g_autofree gchar *root_template = g_build_filename(parent, "XXXXXX", nullptr);
+  // The lock's descriptor is deliberately left open for the rest of the process
+  if (g_mkdtemp(root_template) &&
+      lock_file(std::filesystem::path(root_template) / kCacheRootLock, false) != -1)
+  {
+    root = root_template;
+  }
+  close(parent_lock);
+  return root;
 }
 
 void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
@@ -347,26 +381,34 @@ void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
   // Dart-side "init" call). Left unset, CEF warns and shares a default path
   // with every other CEF application, so their process singletons collide.
   //
-  // Keyed by PID, because Chromium's process singleton is keyed on this path:
+  // One per run, because Chromium's process singleton is keyed on this path:
   // a second instance starting against a path another process already owns
   // hands its launch off to that process instead of initialising, and the
   // owner answers by opening a real browser window. An embedder that runs
   // several instances at once therefore gets a stray browser window per extra
-  // instance. A per-process path keeps them independent — the same reason the
+  // instance. A per-run path keeps them independent — the same reason the
   // Windows side keys its WebView2 user-data folder by PID.
   //
   // The cost is that nothing in here is reused across runs. That is already
   // true in practice: CefSettings.cache_path is left unset, so browser storage
   // is in-memory regardless, and this directory only holds the singleton lock
-  // and similar per-run bookkeeping. Directories of processes that have exited
-  // are removed here, otherwise every run would leave one behind.
-  const char *app_name = g_get_prgname();
-  g_autofree gchar *cache_parent = g_build_filename(
-      g_get_user_cache_dir(), app_name ? app_name : "webview_cef", "cef", nullptr);
-  remove_stale_cache_roots(cache_parent);
-  g_autofree gchar *pid_dir = g_strdup_printf("%d", (int)getpid());
-  g_autofree gchar *cache_root = g_build_filename(cache_parent, pid_dir, nullptr);
-  webview_cef::setRootCachePath(cache_root);
+  // and similar per-run bookkeeping.
+  //
+  // Once per process: a second engine registers the plugin again, by which
+  // time CEF may be running on the root the first registration made.
+  static bool cache_root_created = false;
+  if (!cache_root_created)
+  {
+    cache_root_created = true;
+    const char *app_name = g_get_prgname();
+    g_autofree gchar *cache_parent = g_build_filename(
+        g_get_user_cache_dir(), app_name ? app_name : "webview_cef", "cef", nullptr);
+    const std::string cache_root = create_cache_root(cache_parent);
+    if (!cache_root.empty())
+    {
+      webview_cef::setRootCachePath(cache_root);
+    }
+  }
 
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   g_autoptr(FlMethodChannel) channel =

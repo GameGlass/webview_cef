@@ -1,5 +1,6 @@
 ## Unreleased
 - Touch input is now delivered to the page as real touch events (`touchstart`/`touchmove`/`touchend`/`touchcancel`) via CEF's touch pipeline instead of synthesised mouse clicks, with multi-touch support. Mouse and other pointer kinds are unchanged.
+- **Breaking:** a failed load no longer replaces the page with a built-in error page. Failures are reported to `WebviewEventsListener.onLoadError` instead, and the view stays as it was (blank for a first load), so set that listener to show your own error UI or retry. Without a listener, main-frame failures are only logged.
 
 ## 0.6.2
 - macOS: added universal (arm64 + x86_64) builds. `WEBVIEW_CEF_MACOS_ARCH` (`host`, `arm64`, `x86_64`, `universal`) is read by both `macos/scripts/download_cef.sh` and the podspec, so the prepared CEF slices and `EXCLUDED_ARCHS` always match; the framework, its ANGLE/SwiftShader dylibs, `libcef_dll_wrapper.a`, and the helper executable are merged with `lipo` and verified, and the helper embed phase fails the build if the helper does not cover every architecture being built.

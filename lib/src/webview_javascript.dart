@@ -46,7 +46,8 @@ class JavascriptChannel {
   /// The name must be a JavaScript identifier, optionally dotted (such as `App.bridge`).
   /// The native side applies the same rule.
   ///
-  /// An existing `window` property with this name is replaced only if it holds a function.
+  /// An existing `window` property with this name is replaced, unless it is an accessor or
+  /// read-only (such as `location`).
   ///
   /// See also [WebView.javascriptChannels] for more details on the channel registration mechanism.
   final String name;

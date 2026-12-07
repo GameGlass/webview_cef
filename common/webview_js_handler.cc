@@ -156,7 +156,11 @@ bool CefJSBridge::StartRequest(int reqId,
                 message->GetArgumentList()->SetString(0, strCmd);
                 message->GetArgumentList()->SetString(1, strArgs);
                 message->GetArgumentList()->SetInt(2, reqId);
-                startRequest_callback_.emplace(reqId, std::make_pair(frame, strCallback));
+                // Without a callback there is nothing to answer, and the entry would
+                // stay until the frame goes away
+                if (!strCallback.empty()) {
+                    startRequest_callback_.emplace(reqId, std::make_pair(frame, strCallback));
+                }
                 frame->SendProcessMessage(PID_BROWSER, message);
                 return true;
             }
