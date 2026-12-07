@@ -259,7 +259,7 @@ controller.setJavaScriptChannels({
 });
 ```
 
-The reply is evaluated on the page as a JavaScript expression, and the callback receives the resulting value, so reply with JSON or another valid expression. A bare word such as `done` throws a ReferenceError and the callback never fires. The plugin imposes no format beyond that. The one exception: a message sent to a channel that has no registered handler gets the reply `{"ok": false, "error": "no such channel: <name>"}`. That shape is reserved for errors the plugin generates itself, and there is no matching success envelope.
+The reply string is passed to the page as-is; the plugin imposes no format on it. The exception is errors the plugin generates itself, such as a message sent to a channel that has no registered handler. Those get the reply `{"ok": false, "error": "<reason>"}`. That shape is reserved for plugin errors, and there is no matching success envelope.
 
 ### Cookies
 

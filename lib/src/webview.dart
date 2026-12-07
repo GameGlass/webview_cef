@@ -82,14 +82,8 @@ class WebViewController extends ValueNotifier<bool> {
           // The bridge is in every V8 context, iframes included. Its handlers
           // are written for the app's own page, so a third-party frame on it
           // does not get to call them.
-          sendJavaScriptChannelCallBack(
-              true,
-              jsonEncode({
-                'ok': false,
-                'error': 'callHandler is only available in the main frame',
-              }),
-              callbackId,
-              frameId);
+          _replyWithError('callHandler is only available in the main frame',
+              callbackId, frameId);
         } else if (_javascriptChannels.containsKey(channelName)) {
           _javascriptChannels[channelName]!.onMessageReceived(JavascriptMessage(
               message, callbackId, frameId,
@@ -100,24 +94,41 @@ class WebViewController extends ValueNotifier<bool> {
           // dropping it, or that await never settles and the caller hangs
           // silently — the hardest kind of bridge bug to diagnose.
           //
-          // The failure has to travel in the payload: sendJavaScriptChannelCallBack's
-          // |error| flag is not forwarded to the page (ExecuteJSCallbackFunc
-          // interpolates only the callback id and the result).
-          //
           // Replied to unconditionally: the browser allocates a request id for
           // every message, so callbackId cannot tell us whether the page passed
           // a callback. A page that did not is charged one round trip whose
           // reply ExecuteJSCallbackFunc then drops.
-          sendJavaScriptChannelCallBack(
-              true,
-              jsonEncode({
-                'ok': false,
-                'error': 'no such channel: $channelName',
-              }),
-              callbackId,
-              frameId);
+          _replyWithError('no such channel: $channelName', callbackId, frameId);
         }
       };
+
+  /// Replies to a JS channel call with an error the plugin generated itself.
+  ///
+  /// The `{"ok": false, "error": ...}` shape is reserved for these errors.
+  /// There is no success counterpart, because registered handlers reply with
+  /// whatever string they like.
+  ///
+  /// The error has to travel in the payload: the `error` flag is not forwarded
+  /// to the page (ExecuteJSCallbackFunc passes only the callback id and the
+  /// result). The flag is still set to true so that the call says what it means.
+  ///
+  /// This calls the plugin directly rather than going through
+  /// [sendJavaScriptChannelCallBack], whose `assert(value)` can fire here:
+  /// messages are routed once onBrowserCreated has run, which is before
+  /// initialize() sets value, and value stays false if initialize() fails
+  /// after that point.
+  void _replyWithError(String error, String callbackId, String frameId) {
+    if (_isDisposed || !_browserCreated) {
+      return;
+    }
+    _pluginChannel.invokeMethod('sendJavaScriptChannelCallBack', [
+      true,
+      jsonEncode({'ok': false, 'error': error}),
+      callbackId,
+      _browserId,
+      frameId,
+    ]);
+  }
 
   get onToolTip => _onToolTip;
   get onCursorChanged => _onCursorChanged;
