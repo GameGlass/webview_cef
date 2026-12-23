@@ -7,7 +7,9 @@
 
 #include "include/cef_client.h"
 
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 #include <list>
 #include <set>
 #include <unordered_map>
@@ -186,6 +188,13 @@ public:
     // Request that all existing browser windows close.
     void CloseAllBrowsers(bool force_close);
 
+#ifndef OS_MAC
+    // Closes every browser and blocks until CEF has destroyed them, which
+    // CefShutdown() requires. Gives up after a few seconds. Must not be called
+    // on the CEF UI thread, so not on macOS, where that is the main thread.
+    void closeAllBrowsersAndWait();
+#endif
+
     void closeBrowser(int browserId);
     void createBrowser(std::string url, std::function<void(int)> callback);
 
@@ -231,8 +240,20 @@ public:
     void executeJavaScript(int browserId, const std::string code, std::function<void(CefRefPtr<CefValue>)> callback = nullptr);
     
 private:
+#ifndef OS_MAC
+    void closeAllBrowsersForWait();
+#endif
+
     // List of existing browser windows. Only accessed on the CEF UI thread.
     std::unordered_map<int, browser_info> browser_map_;
+
+    // Browsers CEF has created and not yet destroyed, popups included.
+    int open_browsers_ = 0;  // guarded by open_browsers_mutex_
+    // Set once closeAllBrowsersAndWait() has run on the UI thread, so the wait
+    // also covers a browser whose creation was still queued there.
+    bool close_all_requested_ = false;  // guarded by open_browsers_mutex_
+    std::mutex open_browsers_mutex_;
+    std::condition_variable open_browsers_changed_;
 
     std::unordered_map<std::string, std::function<void(CefRefPtr<CefValue>)>> js_callbacks_;
 

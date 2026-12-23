@@ -55,6 +55,15 @@ static void webview_cef_texture_paint(WebviewCefTexture *texture,
     frames->hasUnpresentedPaint = true;
 }
 
+// Drops the painted frame and makes the next copy_pixels present an empty one,
+// so a reused texture never shows the page it showed before.
+static void webview_cef_texture_clear(WebviewCefTexture *texture) {
+    WebviewCefFrames *frames = texture->frames;
+    std::lock_guard<std::mutex> lock(frames->mutex);
+    frames->painted = WebviewCefFrame();
+    frames->hasUnpresentedPaint = true;
+}
+
 // Called on Flutter's raster thread, which reads @out_buffer until its next
 // call here.
 static gboolean webview_cef_texture_copy_pixels(FlPixelBufferTexture *texture,

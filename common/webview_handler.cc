@@ -143,6 +143,10 @@ bool WebviewHandler::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
 
 void WebviewHandler::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
+    {
+        std::lock_guard<std::mutex> lock(open_browsers_mutex_);
+        ++open_browsers_;
+    }
     if (!browser->IsPopup()) {
         browser_map_.emplace(browser->GetIdentifier(), browser_info());
         browser_map_[browser->GetIdentifier()].browser = browser;
@@ -158,6 +162,15 @@ bool WebviewHandler::DoClose(CefRefPtr<CefBrowser> browser) {
 
 void WebviewHandler::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
+    // CEF aborts if a browser reference outlives CefShutdown().
+    if (current_focused_browser_ && current_focused_browser_->IsSame(browser)) {
+        current_focused_browser_ = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(open_browsers_mutex_);
+        --open_browsers_;
+    }
+    open_browsers_changed_.notify_all();
 }
 
 bool WebviewHandler::OnBeforePopup(CefRefPtr<CefBrowser> browser,
@@ -319,6 +332,24 @@ void WebviewHandler::CloseAllBrowsers(bool force_close) {
     }
     browser_map_.clear();
 }
+
+#ifndef OS_MAC
+void WebviewHandler::closeAllBrowsersAndWait() {
+    CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::closeAllBrowsersForWait, this));
+    std::unique_lock<std::mutex> lock(open_browsers_mutex_);
+    open_browsers_changed_.wait_for(lock, std::chrono::seconds(3), [this] { return close_all_requested_ && open_browsers_ == 0; });
+}
+
+void WebviewHandler::closeAllBrowsersForWait() {
+    CEF_REQUIRE_UI_THREAD();
+    CloseAllBrowsers(true);
+    {
+        std::lock_guard<std::mutex> lock(open_browsers_mutex_);
+        close_all_requested_ = true;
+    }
+    open_browsers_changed_.notify_all();
+}
+#endif
 
 void WebviewHandler::closeBrowser(int browserId)
 {
@@ -806,25 +837,28 @@ void WebviewHandler::setJavaScriptChannels(int browserId, const std::vector<std:
 
 void WebviewHandler::sendJavaScriptChannelCallBack(const bool error, const std::string result, const std::string callbackId, const int browserId, const std::string frameId)
 {
+    // Checked before touching CEF: the app may answer a call after "quit", and
+    // no CEF object may be created once it is shut down.
+    auto bit = browser_map_.find(browserId);
+    if(bit == browser_map_.end() || !bit->second.browser.get()){
+        return;
+    }
     CefRefPtr<CefProcessMessage> message = CefProcessMessage::Create(kExecuteJsCallbackMessage);
     CefRefPtr<CefListValue> args = message->GetArgumentList();
     args->SetInt(0, atoi(callbackId.c_str()));
     args->SetBool(1, error);
     args->SetString(2, result);
-    auto bit = browser_map_.find(browserId);
-    if(bit != browser_map_.end() && bit->second.browser.get()){
-        // Look the frame up by the identifier the call came in with. Comparing
-        // against GetMainFrame() only meant a call made from an iframe was
-        // never answered — the page's await stayed pending forever, and the
-        // callback it registered leaked on that frame's window.
-        //
-        // CefFrame::GetIdentifier() returns a string identifier in current CEF
-        // (since CEF 122) on every platform, which is what frameId carries.
-        CefRefPtr<CefFrame> frame = bit->second.browser->GetFrameByIdentifier(frameId);
-        if (frame)
-        {
-            frame->SendProcessMessage(PID_RENDERER, message);
-        }
+    // Look the frame up by the identifier the call came in with. Comparing
+    // against GetMainFrame() only meant a call made from an iframe was
+    // never answered — the page's await stayed pending forever, and the
+    // callback it registered leaked on that frame's window.
+    //
+    // CefFrame::GetIdentifier() returns a string identifier in current CEF
+    // (since CEF 122) on every platform, which is what frameId carries.
+    CefRefPtr<CefFrame> frame = bit->second.browser->GetFrameByIdentifier(frameId);
+    if (frame)
+    {
+        frame->SendProcessMessage(PID_RENDERER, message);
     }
 }
 

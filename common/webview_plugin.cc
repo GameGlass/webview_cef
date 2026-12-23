@@ -333,6 +333,8 @@ namespace webview_cef {
 		m_handler->onJavaScriptChannelMessage = nullptr;
 		m_handler->onFocusedNodeChangeMessage = nullptr;
 		m_handler->onImeCompositionRangeChangedMessage = nullptr;
+		m_handler->onLoadStart = nullptr;
+		m_handler->onLoadEnd = nullptr;
 		m_handler->onLoadError = nullptr;
 		m_handler->onRenderProcessTerminated = nullptr;
 		m_init = false;
@@ -365,6 +367,11 @@ namespace webview_cef {
 		}
 		else if (name.compare("quit") == 0) {
 			//only call this method when you want to quit the app
+#ifndef OS_MAC
+			if(isCefInitialized){
+				m_handler->closeAllBrowsersAndWait();
+			}
+#endif
 			stopCEF();
 			result(1, nullptr);
 		}
@@ -860,7 +867,7 @@ namespace webview_cef {
 		//cef message run in another thread on windows/linux
 		cefs.multi_threaded_message_loop = true;
 #endif
-		CefInitialize(mainArgs, cefs, app.get(), nullptr);
+		isCefInitialized = CefInitialize(mainArgs, cefs, app.get(), nullptr);
 	}
 
 	void doMessageLoopWork(){
@@ -885,6 +892,12 @@ namespace webview_cef {
 
     void stopCEF()
     {
+		// Both "quit" and the last plugin's teardown end up here, and CEF aborts
+		// if it is shut down twice or without having been started.
+		if(!isCefInitialized){
+			return;
+		}
+		isCefInitialized = false;
 		CefShutdown();
     }
 }

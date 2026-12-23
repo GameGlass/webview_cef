@@ -10,6 +10,8 @@ on:
       - "pubspec.yaml"
       - ".github/workflows/test_macos.yaml"
   pull_request:
+    # That branch declares only the Linux plugin, so this build cannot work there.
+    branches-ignore: ["gameglass-linux-overlay"]
     paths:
       - "common/**"
       - "example/**"
