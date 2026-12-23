@@ -143,6 +143,10 @@ bool WebviewHandler::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
 
 void WebviewHandler::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
+    {
+        std::lock_guard<std::mutex> lock(open_browsers_mutex_);
+        ++open_browsers_;
+    }
     if (!browser->IsPopup()) {
         browser_map_.emplace(browser->GetIdentifier(), browser_info());
         browser_map_[browser->GetIdentifier()].browser = browser;
@@ -158,6 +162,11 @@ bool WebviewHandler::DoClose(CefRefPtr<CefBrowser> browser) {
 
 void WebviewHandler::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
+    {
+        std::lock_guard<std::mutex> lock(open_browsers_mutex_);
+        --open_browsers_;
+    }
+    open_browsers_changed_.notify_all();
 }
 
 bool WebviewHandler::OnBeforePopup(CefRefPtr<CefBrowser> browser,
@@ -319,6 +328,14 @@ void WebviewHandler::CloseAllBrowsers(bool force_close) {
     }
     browser_map_.clear();
 }
+
+#ifndef OS_MAC
+void WebviewHandler::closeAllBrowsersAndWait() {
+    CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::CloseAllBrowsers, this, true));
+    std::unique_lock<std::mutex> lock(open_browsers_mutex_);
+    open_browsers_changed_.wait_for(lock, std::chrono::seconds(3), [this] { return open_browsers_ == 0; });
+}
+#endif
 
 void WebviewHandler::closeBrowser(int browserId)
 {
