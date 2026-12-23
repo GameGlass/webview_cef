@@ -333,6 +333,8 @@ namespace webview_cef {
 		m_handler->onJavaScriptChannelMessage = nullptr;
 		m_handler->onFocusedNodeChangeMessage = nullptr;
 		m_handler->onImeCompositionRangeChangedMessage = nullptr;
+		m_handler->onLoadStart = nullptr;
+		m_handler->onLoadEnd = nullptr;
 		m_handler->onLoadError = nullptr;
 		m_handler->onRenderProcessTerminated = nullptr;
 		m_init = false;

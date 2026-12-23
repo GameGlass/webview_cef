@@ -240,11 +240,18 @@ public:
     void executeJavaScript(int browserId, const std::string code, std::function<void(CefRefPtr<CefValue>)> callback = nullptr);
     
 private:
+#ifndef OS_MAC
+    void closeAllBrowsersForWait();
+#endif
+
     // List of existing browser windows. Only accessed on the CEF UI thread.
     std::unordered_map<int, browser_info> browser_map_;
 
     // Browsers CEF has created and not yet destroyed, popups included.
     int open_browsers_ = 0;  // guarded by open_browsers_mutex_
+    // Set once closeAllBrowsersAndWait() has run on the UI thread, so the wait
+    // also covers a browser whose creation was still queued there.
+    bool close_all_requested_ = false;  // guarded by open_browsers_mutex_
     std::mutex open_browsers_mutex_;
     std::condition_variable open_browsers_changed_;
 
