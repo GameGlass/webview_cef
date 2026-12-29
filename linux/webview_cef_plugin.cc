@@ -148,6 +148,10 @@ public:
 
   virtual void onFrame(const void *buffer, int32_t width, int32_t height) override
   {
+    if (buffer == nullptr || width <= 0 || height <= 0)
+    {
+      return;
+    }
     webview_cef_texture_paint(texture_, buffer, width, height);
     pool_->markFrameAvailable(texture_);
   }

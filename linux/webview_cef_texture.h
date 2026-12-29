@@ -4,6 +4,8 @@
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -73,8 +75,10 @@ static gboolean webview_cef_texture_copy_pixels(FlPixelBufferTexture *texture,
                                                 GError **error) {
     WebviewCefFrames *frames = WEBVIEW_CEF_TEXTURE(texture)->frames;
     {
-        std::lock_guard<std::mutex> lock(frames->mutex);
-        if (frames->hasUnpresentedPaint) {
+        // Never wait for CEF to finish a paint: keep showing the last frame, as
+        // that paint will request another copy once it is done.
+        std::unique_lock<std::mutex> lock(frames->mutex, std::try_to_lock);
+        if (lock.owns_lock() && frames->hasUnpresentedPaint) {
             std::swap(frames->painted, frames->presented);
             frames->hasUnpresentedPaint = false;
         }
