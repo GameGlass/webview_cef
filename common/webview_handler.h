@@ -185,13 +185,17 @@ public:
                                int y) override;
     virtual void OnImeCompositionRangeChanged(CefRefPtr<CefBrowser> browser,const CefRange& selection_range,const CefRenderHandler::RectList& character_bounds) override;
 
+    // Drops the callbacks above, on the CEF UI thread, which runs them.
+    void clearCallbacks();
+
     // Request that all existing browser windows close.
     void CloseAllBrowsers(bool force_close);
 
 #ifndef OS_MAC
-    // Closes every browser and blocks until CEF has destroyed them, which
-    // CefShutdown() requires. Gives up after a few seconds. Must not be called
-    // on the CEF UI thread, so not on macOS, where that is the main thread.
+    // Clears the callbacks, closes every browser and blocks until CEF has
+    // destroyed them, which CefShutdown() requires. Gives up on the browsers
+    // after a few seconds, but no callback runs once this returns. Must not be
+    // called on the CEF UI thread, so not on macOS, where that is the main thread.
     void closeAllBrowsersAndWait();
 #endif
 
@@ -212,7 +216,7 @@ public:
     void cursorClick(int browserId, int x, int y, bool up);
     void cursorMove(int browserId, int x, int y, bool dragging);
     void sendTouchEvent(int browserId, int type, int id, float x, float y, float radiusX, float radiusY);
-    void sendKeyEvent(CefKeyEvent& ev);
+    void sendKeyEvent(CefKeyEvent ev);
     void loadUrl(int browserId, std::string url);
     void goForward(int browserId);
     void goBack(int browserId);
@@ -225,7 +229,6 @@ public:
 
     // Native IME pipeline (Windows WM_IME_*): operate on the currently focused
     // browser. |text| is UTF-16 read from the IMM composition string.
-    CefRefPtr<CefBrowser> getFocusedBrowser();
     void imeSetCompositionNative(const std::wstring& text, int cursor);
     void imeCommitTextNative(const std::wstring& text);
     void imeFinishComposition();
@@ -255,7 +258,18 @@ private:
     std::mutex open_browsers_mutex_;
     std::condition_variable open_browsers_changed_;
 
-    std::unordered_map<std::string, std::function<void(CefRefPtr<CefValue>)>> js_callbacks_;
+    // The browser whose page has the keyboard focus. Only accessed on the CEF UI
+    // thread.
+    CefRefPtr<CefBrowser> current_focused_browser_;
+
+    struct JavaScriptCallback {
+        int browserId;
+        std::function<void(CefRefPtr<CefValue>)> callback;
+    };
+    // Answers null to the callbacks a closed browser can no longer answer.
+    void cancelJavaScriptCallbacks(int browserId);
+    // Only accessed on the CEF UI thread.
+    std::unordered_map<std::string, JavaScriptCallback> js_callbacks_;
 
 #ifdef WEBVIEW_CEF_GPU_TEXTURE
     // GPU diagnostic state: whether any accelerated-paint frame has arrived, and

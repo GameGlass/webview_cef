@@ -36,24 +36,14 @@ std::unordered_map<int64_t, std::shared_ptr<webview_cef::WebviewPlugin>> webview
 
 namespace {
 
-// One queued native->Dart call, owning its arguments until the platform thread
-// drains it.
-struct PendingInvoke
-{
-  FlMethodChannel *channel;  // owned ref
-  std::string method;
-  FlValue *args;             // owned ref
-};
-
 // Weak handle to the method channel, owned by the invoke callback.
 //
 // The channel holds the only strong ref to the plugin (see the method-call
-// handler in register_with_registrar), so the callback must not hold a strong
-// ref back: that cycle would keep the channel alive forever, and with it the
-// plugin, so webview_cef_plugin_dispose — and the stopCEF()/CefShutdown() it
-// runs — would never happen at engine teardown. GWeakRef hands out a strong
-// ref only while the channel is still alive, and is safe to read from the CEF
-// UI thread.
+// handler in register_with_registrar), so nothing on the plugin's side may hold
+// a strong ref back: that cycle would keep the channel alive forever, and with
+// it the plugin, so webview_cef_plugin_dispose — and the stopCEF()/CefShutdown()
+// it runs — would never happen at engine teardown. That includes queued calls,
+// as the ones left when the main loop ends are never drained.
 struct ChannelWeakRef
 {
   explicit ChannelWeakRef(FlMethodChannel *channel) { g_weak_ref_init(&ref, channel); }
@@ -63,14 +53,28 @@ struct ChannelWeakRef
   GWeakRef ref;
 };
 
+// One queued native->Dart call, owning its arguments until the platform thread
+// drains it.
+struct PendingInvoke
+{
+  std::shared_ptr<ChannelWeakRef> channel;
+  std::string method;
+  FlValue *args;             // owned ref
+};
+
 // Drains one queued call. Runs on the platform thread via the GLib main loop.
 gboolean invoke_on_platform_thread(gpointer data)
 {
   PendingInvoke *pending = static_cast<PendingInvoke *>(data);
-  fl_method_channel_invoke_method(pending->channel, pending->method.c_str(),
-                                  pending->args, NULL, NULL, NULL);
+  // NULL once the engine has torn the channel down.
+  g_autoptr(FlMethodChannel) channel =
+      static_cast<FlMethodChannel *>(g_weak_ref_get(&pending->channel->ref));
+  if (channel != nullptr)
+  {
+    fl_method_channel_invoke_method(channel, pending->method.c_str(),
+                                    pending->args, NULL, NULL, NULL);
+  }
   fl_value_unref(pending->args);
-  g_object_unref(pending->channel);
   delete pending;
   return G_SOURCE_REMOVE;
 }
@@ -86,7 +90,8 @@ gboolean invoke_on_platform_thread(gpointer data)
 class TexturePool
 {
 public:
-  explicit TexturePool(FlTextureRegistrar *registrar) : registrar_(registrar) {}
+  explicit TexturePool(FlTextureRegistrar *registrar)
+      : registrar_(FL_TEXTURE_REGISTRAR(g_object_ref(registrar))) {}
 
   ~TexturePool()
   {
@@ -94,6 +99,7 @@ public:
     {
       fl_texture_registrar_unregister_texture(registrar_, FL_TEXTURE(texture));
     }
+    g_object_unref(registrar_);
   }
 
   TexturePool(const TexturePool &) = delete;
@@ -116,7 +122,8 @@ public:
     return texture;
   }
 
-  // Called on the platform thread, where browsers are closed.
+  // Called on the thread that drops the last use of a renderer: the platform
+  // thread, or the CEF UI thread when the browser was closed during a paint.
   void release(WebviewCefTexture *texture)
   {
     webview_cef_texture_clear(texture);
@@ -130,7 +137,7 @@ public:
   }
 
 private:
-  FlTextureRegistrar *registrar_;
+  FlTextureRegistrar *registrar_;  // owned ref
   std::mutex mutex_;
   std::vector<WebviewCefTexture *> idle_;  // guarded by mutex_
 };
@@ -319,6 +326,7 @@ static void webview_cef_plugin_handle_method_call(
   const gchar *method = fl_method_call_get_name(method_call);
   WValue *encodeArgs = encode_flvalue_to_wvalue(fl_method_call_get_args(method_call));
   g_object_ref(method_call);
+  GThread *platform_thread = g_thread_self();
   self->m_plugin->HandleMethodCall(method, encodeArgs, [=](int ret, WValue *responseArgs){
     if (ret > 0){
       fl_method_call_respond_success(method_call, encode_wavlue_to_flvalue(responseArgs), nullptr);
@@ -329,7 +337,17 @@ static void webview_cef_plugin_handle_method_call(
     else{
       fl_method_call_respond_not_implemented(method_call, nullptr);
     }
-    g_object_unref(method_call); 
+    // The call keeps the channel alive, and with it the plugin, which has to be
+    // disposed of on the platform thread. CEF answers some calls on its own.
+    if (g_thread_self() == platform_thread){
+      g_object_unref(method_call);
+    }
+    else{
+      g_idle_add([](gpointer call) -> gboolean {
+        g_object_unref(call);
+        return G_SOURCE_REMOVE;
+      }, method_call);
+    }
   });
   webview_value_unref(encodeArgs);
 }
@@ -482,12 +500,6 @@ void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
   auto channel_ref = std::make_shared<ChannelWeakRef>(channel);
 
   plugin->m_plugin->setInvokeMethodFunc([channel_ref](std::string method, WValue *arguments) {
-    // NULL once the engine has torn the channel down.
-    FlMethodChannel *chan = FL_METHOD_CHANNEL(g_weak_ref_get(&channel_ref->ref));
-    if (chan == nullptr) {
-      return;
-    }
-
     FlValue *args = encode_wavlue_to_flvalue(arguments);
 
     // CEF is initialised with multi_threaded_message_loop, so every handler
@@ -502,7 +514,7 @@ void webview_cef_plugin_register_with_registrar(FlPluginRegistrar *registrar)
     // which sits below GDK_PRIORITY_REDRAW: an off-screen browser painting
     // continuously keeps the redraw source ready on every iteration and would
     // starve these callbacks, including the bridge replies a page is awaiting.
-    PendingInvoke *pending = new PendingInvoke{chan, std::move(method), args};
+    PendingInvoke *pending = new PendingInvoke{channel_ref, std::move(method), args};
     g_idle_add_full(G_PRIORITY_DEFAULT, invoke_on_platform_thread, pending, nullptr);
   });
 

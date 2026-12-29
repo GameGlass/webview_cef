@@ -4,6 +4,7 @@
 
 #include "webview_handler.h"
 
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <iostream>
@@ -37,12 +38,6 @@ namespace stringpatch
 
 #include "webview_js_handler.h"
 
-namespace {
-// The only browser that currently get focused
-CefRefPtr<CefBrowser> current_focused_browser_ = nullptr;
-
-}  // namespace
-
 WebviewHandler::WebviewHandler() {
 
 }
@@ -61,8 +56,10 @@ bool WebviewHandler::OnProcessMessageReceived(
     {
         current_focused_browser_ = browser;
         bool editable = message->GetArgumentList()->GetBool(0);
-        onFocusedNodeChangeMessage(browser->GetIdentifier(), editable);
-        if (editable) {
+        if (onFocusedNodeChangeMessage) {
+            onFocusedNodeChangeMessage(browser->GetIdentifier(), editable);
+        }
+        if (editable && onImeCompositionRangeChangedMessage) {
             onImeCompositionRangeChangedMessage(browser->GetIdentifier(), message->GetArgumentList()->GetInt(1), message->GetArgumentList()->GetInt(2), message->GetArgumentList()->GetInt(3));
         }
     }
@@ -72,7 +69,7 @@ bool WebviewHandler::OnProcessMessageReceived(
 		CefString param = message->GetArgumentList()->GetString(1);
 		int js_callback_id = message->GetArgumentList()->GetInt(2);
 
-        if (fun_name.empty() || !(browser.get())) {
+        if (fun_name.empty() || !(browser.get()) || !onJavaScriptChannelMessage) {
 		    return false;
 	    }
 
@@ -87,8 +84,9 @@ bool WebviewHandler::OnProcessMessageReceived(
         if(!callbackId.empty()){
             auto it = js_callbacks_.find(callbackId.ToString());
             if(it != js_callbacks_.end()){
-                it->second(param);
+                auto callback = std::move(it->second.callback);
                 js_callbacks_.erase(it);
+                callback(param);
             }
         }
     }
@@ -166,6 +164,9 @@ void WebviewHandler::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
     if (current_focused_browser_ && current_focused_browser_->IsSame(browser)) {
         current_focused_browser_ = nullptr;
     }
+    // Still there when the page closed itself.
+    browser_map_.erase(browser->GetIdentifier());
+    cancelJavaScriptCallbacks(browser->GetIdentifier());
     {
         std::lock_guard<std::mutex> lock(open_browsers_mutex_);
         --open_browsers_;
@@ -322,26 +323,56 @@ void WebviewHandler::OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame
 }
 
 void WebviewHandler::CloseAllBrowsers(bool force_close) {
-    if (browser_map_.empty()){
-        return;
-    }
-    
-    for (auto& it : browser_map_){
-        it.second.browser->GetHost()->CloseBrowser(force_close);
-        it.second.browser = nullptr;
-    }
+    // Emptied first, as closing a browser can call back into this handler.
+    auto browsers = std::move(browser_map_);
     browser_map_.clear();
+    for (auto& it : browsers){
+        it.second.browser->GetHost()->CloseBrowser(force_close);
+    }
+}
+
+void WebviewHandler::clearCallbacks() {
+    CEF_REQUIRE_UI_THREAD();
+    onPaintCallback = nullptr;
+    onAcceleratedPaintCallback = nullptr;
+    onTooltipEvent = nullptr;
+    onCursorChangedEvent = nullptr;
+    onConsoleMessageEvent = nullptr;
+    onUrlChangedEvent = nullptr;
+    onTitleChangedEvent = nullptr;
+    onJavaScriptChannelMessage = nullptr;
+    onFocusedNodeChangeMessage = nullptr;
+    onImeCompositionRangeChangedMessage = nullptr;
+    onLoadStart = nullptr;
+    onLoadEnd = nullptr;
+    onLoadError = nullptr;
+    onRenderProcessTerminated = nullptr;
+}
+
+void WebviewHandler::cancelJavaScriptCallbacks(int browserId) {
+    for (auto it = js_callbacks_.begin(); it != js_callbacks_.end();) {
+        if (it->second.browserId == browserId) {
+            it->second.callback(nullptr);
+            it = js_callbacks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 #ifndef OS_MAC
 void WebviewHandler::closeAllBrowsersAndWait() {
     CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::closeAllBrowsersForWait, this));
     std::unique_lock<std::mutex> lock(open_browsers_mutex_);
-    open_browsers_changed_.wait_for(lock, std::chrono::seconds(3), [this] { return close_all_requested_ && open_browsers_ == 0; });
+    // Without a limit: until this has run, CEF can still call into the host. A UI
+    // thread that never gets to it would hang CefShutdown() too.
+    open_browsers_changed_.wait(lock, [this] { return close_all_requested_; });
+    open_browsers_changed_.wait_for(lock, std::chrono::seconds(3), [this] { return open_browsers_ == 0; });
 }
 
 void WebviewHandler::closeAllBrowsersForWait() {
     CEF_REQUIRE_UI_THREAD();
+    clearCallbacks();
     CloseAllBrowsers(true);
     {
         std::lock_guard<std::mutex> lock(open_browsers_mutex_);
@@ -353,11 +384,16 @@ void WebviewHandler::closeAllBrowsersForWait() {
 
 void WebviewHandler::closeBrowser(int browserId)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::closeBrowser, this, browserId));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if(it != browser_map_.end()){
-        it->second.browser->GetHost()->CloseBrowser(true);
-        it->second.browser = nullptr;
+        // Erased first, as closing a browser can call back into this handler.
+        auto browser = it->second.browser;
         browser_map_.erase(it);
+        browser->GetHost()->CloseBrowser(true);
     }
 }
 
@@ -387,7 +423,8 @@ void WebviewHandler::createBrowser(std::string url, std::function<void(int)> cal
     // an IDXGIOutput vblank wait, macOS from a CVDisplayLink.
     window_info.external_begin_frame_enabled = true;
 #endif
-    callback(CefBrowserHost::CreateBrowserSync(window_info, this, url, browser_settings, nullptr, nullptr)->GetIdentifier());
+    auto browser = CefBrowserHost::CreateBrowserSync(window_info, this, url, browser_settings, nullptr, nullptr);
+    callback(browser ? browser->GetIdentifier() : -1);
 #ifdef WEBVIEW_CEF_GPU_TEXTURE
     // The GPU shared-texture path is the only render path on this build (no
     // OnPaint fallback). If no accelerated frame arrives shortly, the GPU
@@ -426,6 +463,10 @@ void WebviewHandler::sendExternalBeginFrame() {
 }
 
 void WebviewHandler::sendScrollEvent(int browserId, int x, int y, int deltaX, int deltaY) {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::sendScrollEvent, this, browserId, x, y, deltaX, deltaY));
+        return;
+    }
 
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
@@ -448,6 +489,10 @@ void WebviewHandler::sendScrollEvent(int browserId, int x, int y, int deltaX, in
 
 void WebviewHandler::changeSize(int browserId, float a_dpi, int w, int h)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::changeSize, this, browserId, a_dpi, w, h));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         it->second.dpi = a_dpi;
@@ -459,6 +504,10 @@ void WebviewHandler::changeSize(int browserId, float a_dpi, int w, int h)
 
 void WebviewHandler::cursorClick(int browserId, int x, int y, bool up)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::cursorClick, this, browserId, x, y, up));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         CefMouseEvent ev;
@@ -525,6 +574,10 @@ void WebviewHandler::sendTouchEvent(int browserId, int type, int id, float x, fl
 
 void WebviewHandler::cursorMove(int browserId, int x , int y, bool dragging)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::cursorMove, this, browserId, x, y, dragging));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         CefMouseEvent ev;
@@ -565,7 +618,7 @@ void WebviewHandler::OnImeCompositionRangeChanged(CefRefPtr<CefBrowser> browser,
     if(it == browser_map_.end() || !it->second.browser.get() || browser->IsPopup()) {
         return;
     }
-    if (!character_bounds.empty()) {
+    if (!character_bounds.empty() && onImeCompositionRangeChangedMessage) {
         if (it->second.is_ime_commit) {
             auto lastCharacter = character_bounds.back();
             it->second.prev_ime_position = lastCharacter;
@@ -583,8 +636,12 @@ void WebviewHandler::OnImeCompositionRangeChanged(CefRefPtr<CefBrowser> browser,
     }
 }
 
-void WebviewHandler::sendKeyEvent(CefKeyEvent& ev)
+void WebviewHandler::sendKeyEvent(CefKeyEvent ev)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::sendKeyEvent, this, ev));
+        return;
+    }
     auto browser = current_focused_browser_;
     if (!browser.get()) {
         return;
@@ -594,6 +651,10 @@ void WebviewHandler::sendKeyEvent(CefKeyEvent& ev)
 
 void WebviewHandler::loadUrl(int browserId, std::string url)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::loadUrl, this, browserId, url));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         it->second.browser->GetMainFrame()->LoadURL(url);
@@ -601,6 +662,10 @@ void WebviewHandler::loadUrl(int browserId, std::string url)
 }
 
 void WebviewHandler::goForward(int browserId) {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::goForward, this, browserId));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         it->second.browser->GetMainFrame()->GetBrowser()->GoForward();
@@ -608,6 +673,10 @@ void WebviewHandler::goForward(int browserId) {
 }
 
 void WebviewHandler::goBack(int browserId) {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::goBack, this, browserId));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         it->second.browser->GetMainFrame()->GetBrowser()->GoBack();
@@ -615,6 +684,10 @@ void WebviewHandler::goBack(int browserId) {
 }
 
 void WebviewHandler::reload(int browserId) {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::reload, this, browserId));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         it->second.browser->GetMainFrame()->GetBrowser()->Reload();
@@ -622,6 +695,10 @@ void WebviewHandler::reload(int browserId) {
 }
 
 void WebviewHandler::openDevTools(int browserId) {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::openDevTools, this, browserId));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it != browser_map_.end()) {
         CefWindowInfo windowInfo;
@@ -634,6 +711,10 @@ void WebviewHandler::openDevTools(int browserId) {
 
 void WebviewHandler::imeSetComposition(int browserId, std::string text)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::imeSetComposition, this, browserId, text));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it==browser_map_.end() || !it->second.browser.get()) {
         return;
@@ -642,7 +723,7 @@ void WebviewHandler::imeSetComposition(int browserId, std::string text)
     CefString cTextStr = CefString(text);
 
     std::vector<CefCompositionUnderline> underlines;
-    cef_composition_underline_t underline = {};
+    CefCompositionUnderline underline;
     underline.range.from = 0;
     underline.range.to = static_cast<int>(0 + cTextStr.length());
     underline.color = ColorUNDERLINE;
@@ -660,6 +741,10 @@ void WebviewHandler::imeSetComposition(int browserId, std::string text)
 
 void WebviewHandler::imeCommitText(int browserId, std::string text)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::imeCommitText, this, browserId, text));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it==browser_map_.end() || !it->second.browser.get()) {
         return;
@@ -680,6 +765,10 @@ void WebviewHandler::imeCommitText(int browserId, std::string text)
 
 void WebviewHandler::setClientFocus(int browserId, bool focus)
 {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::setClientFocus, this, browserId, focus));
+        return;
+    }
     auto it = browser_map_.find(browserId);
     if (it==browser_map_.end() || !it->second.browser.get()) {
         return;
@@ -691,11 +780,6 @@ void WebviewHandler::setClientFocus(int browserId, bool focus)
         it->second.focus_reasserted = false;
     }
     it->second.browser->GetHost()->SetFocus(focus);
-}
-
-CefRefPtr<CefBrowser> WebviewHandler::getFocusedBrowser()
-{
-    return current_focused_browser_;
 }
 
 void WebviewHandler::imeSetCompositionNative(const std::wstring& text, int cursor)
@@ -712,7 +796,7 @@ void WebviewHandler::imeSetCompositionNative(const std::wstring& text, int curso
     cTextStr.FromWString(text);
 
     std::vector<CefCompositionUnderline> underlines;
-    cef_composition_underline_t underline = {};
+    CefCompositionUnderline underline;
     underline.range.from = 0;
     underline.range.to = static_cast<int>(cTextStr.length());
     underline.color = ColorUNDERLINE;
@@ -837,8 +921,10 @@ void WebviewHandler::setJavaScriptChannels(int browserId, const std::vector<std:
 
 void WebviewHandler::sendJavaScriptChannelCallBack(const bool error, const std::string result, const std::string callbackId, const int browserId, const std::string frameId)
 {
-    // Checked before touching CEF: the app may answer a call after "quit", and
-    // no CEF object may be created once it is shut down.
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::sendJavaScriptChannelCallBack, this, error, result, callbackId, browserId, frameId));
+        return;
+    }
     auto bit = browser_map_.find(browserId);
     if(bit == browser_map_.end() || !bit->second.browser.get()){
         return;
@@ -871,54 +957,51 @@ static std::string GetCallbackId()
 
 void WebviewHandler::executeJavaScript(int browserId, const std::string code, std::function<void(CefRefPtr<CefValue>)> callback)
 {
-    if(!code.empty())
-    {
-        auto bit = browser_map_.find(browserId);
-        if(bit != browser_map_.end() && bit->second.browser.get()){
-            CefRefPtr<CefFrame> frame = bit->second.browser->GetMainFrame();
-            if (frame)
-            {
-                std::string finalCode = code;
-                if(callback != nullptr){
-                    std::string callbackId = GetCallbackId();
-
-                    finalCode = "external.EvaluateCallback('";
-                    finalCode += callbackId;
-                    finalCode += "',(function(){return ";
-                    finalCode += code;
-                    finalCode += "})());";
-                    js_callbacks_[callbackId] = callback;
-                }
-			    frame->ExecuteJavaScript(finalCode, frame->GetURL(), 0);
-            }
-        }
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&WebviewHandler::executeJavaScript, this, browserId, code, callback));
+        return;
     }
+    auto bit = browser_map_.find(browserId);
+    CefRefPtr<CefFrame> frame = bit == browser_map_.end() ? nullptr : bit->second.browser->GetMainFrame();
+    if(code.empty() || !frame){
+        if(callback){
+            callback(nullptr);
+        }
+        return;
+    }
+    std::string finalCode = code;
+    if(callback){
+        std::string callbackId = GetCallbackId();
+
+        finalCode = "external.EvaluateCallback('";
+        finalCode += callbackId;
+        finalCode += "',(function(){return ";
+        finalCode += code;
+        finalCode += "})());";
+        js_callbacks_[callbackId] = {browserId, callback};
+    }
+    frame->ExecuteJavaScript(finalCode, frame->GetURL(), 0);
 }
 
 void WebviewHandler::GetViewRect(CefRefPtr<CefBrowser> browser, CefRect &rect) {
     CEF_REQUIRE_UI_THREAD();
+    // CEF doesn't accept an empty rect, not even for a browser that is closing,
+    // which is no longer in the map.
+    rect = CefRect(0, 0, 1, 1);
     auto it = browser_map_.find(browser->GetIdentifier());
-    if(it == browser_map_.end() || !it->second.browser.get() || browser->IsPopup()) {
-        return;
-    }
-    rect.x = rect.y = 0;
-    
-    if (it->second.width < 1) {
-        rect.width = 1;
-    } else {
-        rect.width = it->second.width;
-    }
-    
-    if (it->second.height < 1) {
-        rect.height = 1;
-    } else {
-        rect.height = it->second.height;
+    if (it != browser_map_.end()) {
+        rect.width = std::max<int>(it->second.width, 1);
+        rect.height = std::max<int>(it->second.height, 1);
     }
 }
 
 bool WebviewHandler::GetScreenInfo(CefRefPtr<CefBrowser> browser, CefScreenInfo& screen_info) {
     //todo: hi dpi support
-    screen_info.device_scale_factor  = browser_map_[browser->GetIdentifier()].dpi;
+    // Also called for a browser that is closing, which is no longer in the map.
+    auto it = browser_map_.find(browser->GetIdentifier());
+    if (it != browser_map_.end()) {
+        screen_info.device_scale_factor = it->second.dpi;
+    }
     return false;
 }
 
