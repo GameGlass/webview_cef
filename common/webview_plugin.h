@@ -5,7 +5,11 @@
 #include "webview_app.h"
 #include <include/cef_base.h>
 
+#include <atomic>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 namespace webview_cef {
     class WebviewTexture{
     public:
@@ -15,19 +19,18 @@ namespace webview_cef {
         // GPU accelerated frame (shared texture handle from OnAcceleratedPaint).
         virtual void onAcceleratedFrame(const void* sharedHandle, int width, int height, int format){}
         int64_t textureId = 0;
-        bool isFocused = false;
+        std::atomic<bool> isFocused{false};
         // IME state for THIS browser (a single plugin can host several). The
         // macOS key router consults the focused browser's state so one webview's
         // editable focus / composition never gates another's keyboard input.
-        bool editableFocused = false;  // a web editable node is focused
-        bool composing = false;        // the OS IME has an active marked composition
+        std::atomic<bool> editableFocused{false};  // a web editable node is focused
+        std::atomic<bool> composing{false};        // the OS IME has an active marked composition
     };
     class WebviewPlugin {
     public:
         WebviewPlugin();
         ~WebviewPlugin();
         void initCallback();
-        void uninitCallback();
         void HandleMethodCall(std::string name, WValue* values, std::function<void(int ,WValue*)> result);
         void sendKeyEvent(CefKeyEvent& ev);
         void setInvokeMethodFunc(std::function<void(std::string, WValue*)> func);
@@ -48,6 +51,8 @@ namespace webview_cef {
         void imeFinishCompositionNative();
 
     private :
+        // The renderer of a browser, or null once it is closed.
+        std::shared_ptr<WebviewTexture> findRenderer(int browserId);
         // Resolve the browserId whose renderer currently has focus, or -1.
         int focusedBrowserId();
         // Set the composing flag for a specific browser (no-op if unknown).
@@ -57,7 +62,11 @@ namespace webview_cef {
 	    std::function<std::shared_ptr<WebviewTexture>()> m_createTextureFunc;
         CefRefPtr<WebviewHandler> m_handler;
 	    CefRefPtr<WebviewApp> m_app;
-    	std::unordered_map<int, std::shared_ptr<WebviewTexture>> m_renderers;
+        // CEF paints into these on its UI thread while the platform thread tracks
+        // focus and closes browsers. findRenderer() returns a reference that keeps
+        // a renderer alive for as long as it is used, without holding the mutex.
+        std::unordered_map<int, std::shared_ptr<WebviewTexture>> m_renderers;  // guarded by m_renderersMutex
+        std::mutex m_renderersMutex;
 	    bool m_init = false;
     };
 

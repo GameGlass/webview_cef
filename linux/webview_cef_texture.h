@@ -19,10 +19,12 @@ struct WebviewCefFrame {
 
 // CEF paints on its own thread while Flutter's raster thread uploads, and
 // Flutter keeps reading the pixels after copy_pixels returns. So each thread
-// owns a frame, and they trade under the mutex.
+// owns a frame, and they trade through a third one. The mutex is only held to
+// swap frames, never to convert one, so neither thread waits for the other.
 struct WebviewCefFrames {
+    WebviewCefFrame painting;   // CEF's paint thread only
     std::mutex mutex;
-    WebviewCefFrame painted;    // written by CEF, guarded by mutex
+    WebviewCefFrame painted;    // latest complete frame, guarded by mutex
     bool hasUnpresentedPaint = false;  // guarded by mutex
     WebviewCefFrame presented;  // raster thread only, stable between copy_pixels calls
 };
@@ -49,11 +51,14 @@ static void webview_cef_texture_paint(WebviewCefTexture *texture,
                                       uint32_t width,
                                       uint32_t height) {
     WebviewCefFrames *frames = texture->frames;
+    WebviewCefFrame &frame = frames->painting;
+    frame.rgba.resize(static_cast<size_t>(width) * height * 4);
+    frame.width = width;
+    frame.height = height;
+    webview_cef::SwapBufferFromBgraToRgba(frame.rgba.data(), bgra, width, height);
+
     std::lock_guard<std::mutex> lock(frames->mutex);
-    frames->painted.rgba.resize(static_cast<size_t>(width) * height * 4);
-    frames->painted.width = width;
-    frames->painted.height = height;
-    webview_cef::SwapBufferFromBgraToRgba(frames->painted.rgba.data(), bgra, width, height);
+    std::swap(frame, frames->painted);
     frames->hasUnpresentedPaint = true;
 }
 
@@ -66,10 +71,8 @@ static gboolean webview_cef_texture_copy_pixels(FlPixelBufferTexture *texture,
                                                 GError **error) {
     WebviewCefFrames *frames = WEBVIEW_CEF_TEXTURE(texture)->frames;
     {
-        // Never wait for CEF to finish a paint: keep showing the last frame, as
-        // that paint will request another copy once it is done.
-        std::unique_lock<std::mutex> lock(frames->mutex, std::try_to_lock);
-        if (lock.owns_lock() && frames->hasUnpresentedPaint) {
+        std::lock_guard<std::mutex> lock(frames->mutex);
+        if (frames->hasUnpresentedPaint) {
             std::swap(frames->painted, frames->presented);
             frames->hasUnpresentedPaint = false;
         }
